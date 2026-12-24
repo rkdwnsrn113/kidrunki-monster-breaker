@@ -587,6 +587,14 @@ var RANK_API='https://kidrunki.com/wp-json/runkilab/v1/ranking';
 var rankPeriod='all';
 function storedPin(){try{return localStorage.getItem('monsterbreaker_pin')||'';}catch(e){return '';}}
 function localRankList(){try{return JSON.parse(localStorage.getItem('monsterbreaker_local_ranking')||'[]');}catch(e){return [];}}
+function fetchTimeout(url,opts){opts=opts||{};if(typeof AbortController==='undefined')return fetch(url,opts);
+ var ctl=new AbortController();opts.signal=ctl.signal;
+ var timer=setTimeout(function(){ctl.abort();},8000);
+ return fetch(url,opts).finally(function(){clearTimeout(timer);});}
+function rankHttpError(r){return r.json().catch(function(){return{};}).then(function(data){
+ var e=new Error((data&&data.message)||('랭킹 서버 오류 ('+r.status+')'));
+ e.status=r.status;e.code=data&&data.code;throw e;});}
+function isClientError(e){return e&&e.status>=400&&e.status<500;}
 function renderRankRows(rows,local){
  var html='';
  if(!rows.length)html='<div class="rankrow">아직 등록된 기록이 없어요.</div>';
@@ -596,26 +604,30 @@ function renderRankRows(rows,local){
 }
 function loadRanking(){
  $('rankStatus').textContent='랭킹을 불러오는 중…';
- fetch(RANK_API+'?game=monsterbreaker&period='+rankPeriod+'&limit=50')
- .then(function(r){if(!r.ok)throw new Error('http');return r.json();})
- .then(function(data){var rows=Array.isArray(data)?data:(data.rankings||data.items||data.data||[]);renderRankRows(rows,false);})
- .catch(function(){renderRankRows(localRankList(),true);});
+ fetchTimeout(RANK_API+'?game=monsterbreaker&period='+rankPeriod+'&limit=50')
+ .then(function(r){if(!r.ok)return rankHttpError(r);return r.json();})
+ .then(function(data){var rows=Array.isArray(data)?data:(data.ranking||data.rankings||data.items||data.data||[]);renderRankRows(rows,false);})
+ .catch(function(e){
+   if(isClientError(e)){$('rankStatus').textContent=e.message;$('rankList').innerHTML='<div class="rankrow">랭킹을 불러오지 못했어요.</div>';toast(e.message);return;}
+   renderRankRows(localRankList(),true);});
 }
 function submitRanking(){
  var nick=$('nickInput').value.trim()||S.nickname||'';
  var pin=$('pinInput').value.trim()||storedPin();
- if(nick.length<2||nick.length>12){toast('닉네임은 2~12자로 입력해 주세요.');return;}
+ if(nick.length<2||nick.length>12||!/^[\p{Script=Hangul}A-Za-z0-9 _-]+$/u.test(nick)){toast('닉네임은 한글·영문·숫자·공백·_·- 로 2~12자까지 입력해 주세요.');return;}
  if(!/^\d{4,6}$/.test(pin)){toast('PIN은 숫자 4~6자리로 입력해 주세요.');return;}
- S.nickname=nick;save();
- try{localStorage.setItem('monsterbreaker_pin',pin);}catch(e){}
- $('pinInput').value='';$('pinInput').placeholder='PIN 저장됨 (변경 시 새로 입력)';
+ function persistRankIdentity(){S.nickname=nick;save();
+  try{localStorage.setItem('monsterbreaker_pin',pin);}catch(e){}
+  $('pinInput').value='';$('pinInput').placeholder='PIN 저장됨 (변경 시 새로 입력)';}
  var payload={game:'monsterbreaker',nickname:nick,pin:pin,score:score(),
-   meta:{stage:S.stage,totalKills:S.totalKills,costumes:tierSum(),humans:humanCount(),bossCostumes:bossHumanCount(),prestiges:S.prestiges}};
+   meta:{stage:S.stage,kills:S.totalKills,totalKills:S.totalKills,costumes:tierSum(),humans:humanCount(),bossCostumes:bossHumanCount(),prestige:S.prestiges,prestiges:S.prestiges}};
  $('rankSubmit').disabled=true;$('rankStatus').textContent='점수를 등록하는 중…';
- fetch(RANK_API+'/score',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
- .then(function(r){if(!r.ok)throw new Error('http');return r.json().catch(function(){return{};});})
- .then(function(data){toast('랭킹에 점수가 등록됐어요!'+(data&&data.rank?' 현재 '+data.rank+'위':''));loadRanking();})
- .catch(function(){
+ fetchTimeout(RANK_API+'/score',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
+ .then(function(r){if(!r.ok)return rankHttpError(r);return r.json().catch(function(){return{};});})
+ .then(function(data){persistRankIdentity();toast('랭킹에 점수가 등록됐어요!'+(data&&data.rank?' 현재 '+data.rank+'위':''));loadRanking();})
+ .catch(function(e){
+   if(isClientError(e)){$('rankStatus').textContent=e.message;toast(e.message);return;}
+   persistRankIdentity();
    var list=localRankList().filter(function(r){return r.nickname!==nick;});
    list.push({nickname:nick,score:score()});list.sort(function(a,b){return b.score-a.score;});
    try{localStorage.setItem('monsterbreaker_local_ranking',JSON.stringify(list.slice(0,50)));}catch(e){}
